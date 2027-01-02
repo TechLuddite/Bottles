@@ -32,6 +32,7 @@ from bottles.backend.models.config import BottleConfig
 from bottles.backend.models.result import Result
 from bottles.backend.state import SignalManager, Signals
 from bottles.backend.utils.imagemagick import ImageMagickUtils
+from bottles.backend.utils.steam import SteamUtils
 
 gi.require_version("Xdp", "1.0")
 # ruff: noqa: E402
@@ -738,6 +739,8 @@ class ManagerUtils:
         app_id = ManagerUtils.get_program_steam_app_id(config, program)
         if app_id:
             wm_class = f"steam_app_{app_id}"
+        elif ManagerUtils.uses_steam_proton_window_class(config, program):
+            wm_class = "steam_proton"
         desktop_entry.set_string(group, "StartupWMClass", wm_class)
         if mime_types:
             desktop_entry.set_string(group, "MimeType", f"{';'.join(mime_types)};")
@@ -766,6 +769,44 @@ class ManagerUtils:
                 return app_id
 
         return ""
+
+    @staticmethod
+    def uses_steam_proton_window_class(config, program: dict) -> bool:
+        """
+        Check if the runner sets the X11 window class to "steam_proton" when
+        SteamAppId is unset. Valve's Wine does, while upstream Wine and the
+        Wayland driver use the executable name.
+        """
+        from bottles.backend.wine.winecommand import _proton_option_enabled
+
+        runner = config.get("Runner") or ""
+        if not runner:
+            return False
+
+        environment = {
+            **(config.get("Environment_Variables") or {}),
+            **(program.get("environment") or {}),
+        }
+        if getattr(
+            config.get("Parameters"), "wayland", False
+        ) or _proton_option_enabled(environment.get, "WAYLAND"):
+            return False
+
+        # Only Soda 9.0 to 11.0-39 use "steam_proton". Other releases use the
+        # executable name.
+        soda = re.match(r"soda-(\d+)\.(\d+)-(\d+)(?:-|$)", runner, re.IGNORECASE)
+        if soda:
+            return (9, 0, 0) <= tuple(map(int, soda.groups())) < (11, 0, 40)
+
+        # Kron4ek's Proton builds do not include a Proton tool manifest.
+        if re.match(r"kron4ek-wine-.*proton", runner, re.IGNORECASE):
+            return True
+
+        if config.get("Environment") == "Steam":
+            runner_path = config.get("RunnerPath") or ""
+        else:
+            runner_path = ManagerUtils.get_runner_path(runner)
+        return SteamUtils.is_proton(runner_path)
 
     @staticmethod
     def get_desktop_entry_id(config, program: dict):

@@ -591,21 +591,143 @@ def test_desktop_entry_matches_configured_steam_window_class():
     assert "StartupWMClass=steam_app_123456" in content
 
 
-def test_desktop_entry_keeps_executable_window_class_for_proton():
-    config = BottleConfig(Name="Games", Runner="dwproton-9-1")
-    program = {
-        "id": "game-id",
-        "name": "Game",
-        "executable": "Game.exe",
-    }
-
+def _startup_wm_class(config, program=None):
     content = ManagerUtils.build_desktop_entry(
         config,
-        program,
+        {"name": "Game", "executable": "Game.exe"} | (program or {}),
         'bottles-cli run -p "Game" -b "Games"',
     )
+    return next(
+        line.removeprefix("StartupWMClass=")
+        for line in content.splitlines()
+        if line.startswith("StartupWMClass=")
+    )
 
-    assert "StartupWMClass=game.exe" in content
+
+def _install_runner(path, proton=False):
+    path.mkdir(parents=True)
+    if proton:
+        (path / "toolmanifest.vdf").write_text(
+            '"manifest"\n{\n  "commandline" "/proton %verb%"\n}\n'
+        )
+
+
+@pytest.mark.parametrize(
+    "runner, proton, expected",
+    [
+        ("ge-proton9-27", True, "steam_proton"),
+        ("GE-Proton10-4", True, "steam_proton"),
+        ("dwproton-9-1", True, "steam_proton"),
+        ("protosoda-11.0-3", True, "steam_proton"),
+        ("kron4ek-wine-7.0-6-proton-amd64", False, "steam_proton"),
+        ("kron4ek-wine-proton-11.0-3-amd64", False, "steam_proton"),
+        ("soda-9.0-1", False, "steam_proton"),
+        ("soda-11.0-10", False, "steam_proton"),
+        ("Soda-11.0-10", False, "steam_proton"),
+        ("soda-11.0-39-experimental", False, "steam_proton"),
+        ("soda-11.0-40-experimental", False, "game.exe"),
+        ("soda-11.0-43-experimental", False, "game.exe"),
+        ("soda-12.0-1", False, "game.exe"),
+        ("soda-7.0-9", False, "game.exe"),
+        ("soda-8.0-2", False, "game.exe"),
+        ("caffe-9.7", False, "game.exe"),
+        ("vaniglia-10.19", False, "game.exe"),
+        ("wine-ge-proton8-26", False, "game.exe"),
+        ("lutris-ge-7.2-2", False, "game.exe"),
+        ("kron4ek-wine-10.20-staging-tkg-amd64", False, "game.exe"),
+        ("sys-wine-11.0", False, "game.exe"),
+        ("", False, "game.exe"),
+    ],
+)
+def test_desktop_entry_matches_runner_window_class(
+    tmp_path, monkeypatch, runner, proton, expected
+):
+    monkeypatch.setattr(manager.Paths, "runners", str(tmp_path))
+    if runner:
+        _install_runner(tmp_path / runner, proton)
+
+    assert _startup_wm_class(BottleConfig(Name="Games", Runner=runner)) == expected
+
+
+def test_desktop_entry_matches_external_proton_window_class(tmp_path, monkeypatch):
+    runner = tmp_path / "Custom Build"
+    _install_runner(runner, proton=True)
+    monkeypatch.setattr(
+        ManagerUtils, "external_runner_paths", {"Custom Build": str(runner)}
+    )
+
+    config = BottleConfig(Name="Games", Runner="Custom Build")
+    assert _startup_wm_class(config) == "steam_proton"
+
+
+def test_desktop_entry_matches_steam_bottle_window_class(tmp_path):
+    _install_runner(tmp_path / "Proton", proton=True)
+    config = BottleConfig(
+        Name="Games",
+        Environment="Steam",
+        Runner="Proton",
+        RunnerPath=str(tmp_path / "Proton"),
+    )
+
+    assert _startup_wm_class(config) == "steam_proton"
+
+
+def test_desktop_entry_keeps_executable_window_class_for_missing_runner(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(manager.Paths, "runners", str(tmp_path))
+
+    assert (
+        _startup_wm_class(BottleConfig(Name="Games", Runner="ge-proton9-27"))
+        == "game.exe"
+    )
+    assert _startup_wm_class({"Name": "UMU-game"}) == "game.exe"
+
+
+@pytest.mark.parametrize(
+    "app_id, expected",
+    [
+        ("12345", "steam_app_12345"),
+        ("0", "steam_app_0"),
+        ("", "steam_proton"),
+        (None, "steam_proton"),
+    ],
+)
+def test_desktop_entry_prefers_steam_app_id_over_proton_window_class(app_id, expected):
+    config = BottleConfig(Name="Games", Runner="soda-11.0-10")
+
+    assert (
+        _startup_wm_class(config, {"environment": {"SteamAppId": app_id}}) == expected
+    )
+
+
+def test_desktop_entry_keeps_executable_window_class_for_native_wayland():
+    config = BottleConfig(Name="Games", Runner="soda-11.0-10")
+    config.Parameters.wayland = True
+
+    assert _startup_wm_class(config) == "game.exe"
+
+
+@pytest.mark.parametrize(
+    "bottle_value, program_value, expected",
+    [
+        ("1", None, "game.exe"),
+        (None, "1", "game.exe"),
+        ("1", "0", "steam_proton"),
+    ],
+)
+def test_desktop_entry_honors_wayland_environment(
+    bottle_value, program_value, expected
+):
+    key = "PROTON_ENABLE_WAYLAND"
+    config = BottleConfig(
+        Name="Games",
+        Runner="soda-11.0-10",
+        Environment_Variables={key: bottle_value} if bottle_value else {},
+    )
+    program = {"environment": {key: program_value} if program_value else {}}
+
+    assert _startup_wm_class(config, program) == expected
 
 
 def test_desktop_entry_keeps_executable_window_class_for_wine():
